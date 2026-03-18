@@ -1,65 +1,162 @@
-import Image from "next/image";
+'use client';
 
-export default function Home() {
+import { useEffect, useState, useCallback } from 'react';
+import type { Spot, Conditions, ConditionRating } from '@/lib/types';
+import { getAllSpots } from '@/lib/supabase';
+import { getNearbyOsmSpots } from '@/lib/overpass';
+import { getConditions } from '@/lib/weather';
+import { rateConditions } from '@/lib/utils';
+import { getFavourites, toggleFavourite } from '@/lib/favourites';
+import { cacheSpot } from '@/lib/spotCache';
+import SpotCard from '@/components/SpotCard';
+
+type SpotWithRating = Spot & { _distance?: number; rating?: ConditionRating };
+
+export default function HomePage() {
+  const [spots, setSpots] = useState<SpotWithRating[]>([]);
+  const [favouriteIds, setFavouriteIds] = useState<string[]>([]);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [waitingForLocation, setWaitingForLocation] = useState(true);
+  const [browseAll, setBrowseAll] = useState(false);
+
+  const loadConditions = useCallback(async (spotsData: SpotWithRating[]) => {
+    const updated = await Promise.all(
+      spotsData.map(async (spot) => {
+        try {
+          const conditions: Conditions = await getConditions(spot.lat, spot.lng);
+          return { ...spot, rating: rateConditions(conditions) };
+        } catch {
+          return spot;
+        }
+      })
+    );
+    setSpots(updated);
+  }, []);
+
+  const handleBrowseAll = useCallback(async () => {
+    setBrowseAll(true);
+    setLocationError(null);
+    setLoading(true);
+    try {
+      const all = await getAllSpots() as SpotWithRating[];
+      all.forEach(cacheSpot);
+      setSpots(all);
+      setLoading(false);
+      loadConditions(all);
+    } catch (err) {
+      console.error(err);
+      setLocationError('Could not load spots. Check your Supabase configuration.');
+      setLoading(false);
+    }
+  }, [loadConditions]);
+
+  useEffect(() => {
+    setFavouriteIds(getFavourites().map((s) => s.id));
+
+    if (!navigator.geolocation) {
+      setWaitingForLocation(false);
+      setLocationError('Geolocation is not supported by your browser.');
+      setLoading(false);
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        setWaitingForLocation(false);
+        try {
+          const nearby = await getNearbyOsmSpots(pos.coords.latitude, pos.coords.longitude);
+          nearby.forEach(cacheSpot);
+          setSpots(nearby);
+          setLoading(false);
+          loadConditions(nearby);
+        } catch (err) {
+          console.error(err);
+          setLocationError('Could not load nearby spots.');
+          setLoading(false);
+        }
+      },
+      (err) => {
+        setWaitingForLocation(false);
+        const msg = err.code === err.PERMISSION_DENIED
+          ? 'Location access denied.'
+          : 'Could not determine your location.';
+        setLocationError(msg);
+        setLoading(false);
+      },
+      { timeout: 15000, maximumAge: 60000 }
+    );
+  }, [loadConditions]);
+
+  const handleToggleFavourite = (spot: Spot) => {
+    toggleFavourite(spot);
+    setFavouriteIds(getFavourites().map((s) => s.id));
+  };
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+    <div className="px-4 py-6">
+      <header className="mb-6">
+        <h1 className="text-2xl font-bold text-sky-700">🤿 Snorkel</h1>
+        <p className="mt-1 text-sm text-slate-500">
+          {browseAll ? 'Featured spots worldwide' : 'Spots near you'}
+        </p>
+      </header>
+
+      {loading && (
+        <div className="flex flex-col items-center gap-3 py-16 text-slate-400">
+          <div className="h-8 w-8 animate-spin rounded-full border-4 border-sky-200 border-t-sky-500" />
+          <p className="text-sm">
+            {waitingForLocation ? 'Allow location access to find nearby spots…' : 'Searching for spots near you…'}
           </p>
+          {waitingForLocation && (
+            <p className="text-xs text-slate-300 text-center px-6">
+              Check your browser address bar for a location permission prompt.
+            </p>
+          )}
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+      )}
+
+      {!loading && locationError && (
+        <div className="space-y-3">
+          <div className="rounded-2xl bg-amber-50 p-4 text-sm text-amber-800">
+            {locationError}
+          </div>
+          <button
+            onClick={handleBrowseAll}
+            className="w-full rounded-2xl bg-sky-600 py-3 text-sm font-semibold text-white"
           >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+            Browse featured spots instead
+          </button>
         </div>
-      </main>
+      )}
+
+      {!loading && !locationError && spots.length === 0 && (
+        <div className="space-y-3">
+          <div className="rounded-2xl bg-sky-50 p-6 text-center text-sm text-sky-700">
+            <p className="text-3xl">🏖️</p>
+            <p className="mt-2 font-medium">No spots found nearby</p>
+            <p className="mt-1 text-sky-500">OpenStreetMap has no tagged beaches within 50km.</p>
+          </div>
+          <button
+            onClick={handleBrowseAll}
+            className="w-full rounded-2xl bg-sky-600 py-3 text-sm font-semibold text-white"
+          >
+            Browse featured spots
+          </button>
+        </div>
+      )}
+
+      <div className="space-y-3">
+        {spots.map((spot) => (
+          <SpotCard
+            key={spot.id}
+            spot={spot}
+            rating={spot.rating}
+            isFavourite={favouriteIds.includes(spot.id)}
+            onToggleFavourite={handleToggleFavourite}
+          />
+        ))}
+      </div>
     </div>
   );
 }
